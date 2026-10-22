@@ -29,6 +29,15 @@ func Resolve(registries, defaultNamespaces map[string]string, source, destinatio
 	}, nil
 }
 
+// ResolveSource resolves a source image reference, including configured aliases.
+func ResolveSource(registries map[string]string, source string) (string, error) {
+	ref, err := parseSource(registries, source)
+	if err != nil {
+		return "", err
+	}
+	return ref.String(), nil
+}
+
 type reference struct {
 	registry   string
 	repository string

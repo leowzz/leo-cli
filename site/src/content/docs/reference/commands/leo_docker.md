@@ -25,5 +25,6 @@ Docker registry helpers
 
 * [leo](../leo/)	 - Personal command-line tools
 * [leo docker copy](../leo_docker_copy/)	 - Copy a Docker image between configured registries
+* [leo docker inspect](../leo_docker_inspect/)	 - Show Docker image information
 * [leo docker list](../leo_docker_list/)	 - List configured Docker registry aliases
 

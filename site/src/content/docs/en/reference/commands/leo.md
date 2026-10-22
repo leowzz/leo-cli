@@ -22,6 +22,7 @@ leo [flags]
 
 ### SEE ALSO
 
+* [leo bell](../leo_bell/)	 - Play a system alert sound after a delay
 * [leo clip](../leo_clip/)	 - Search remote clipboard history
 * [leo completion](../leo_completion/)	 - Generate the autocompletion script for the specified shell
 * [leo docker](../leo_docker/)	 - Docker registry helpers
