@@ -12,14 +12,17 @@ import (
 )
 
 type Result struct {
-	SentAt time.Time
-	Code   string
+	SentAt  time.Time
+	Code    string
+	Subject string
+	Body    string
 }
 
 type Matcher struct {
 	Keyword   string
 	Recipient string
 	Digits    int
+	Origin    bool
 }
 
 type MatchStatus uint8
@@ -45,8 +48,8 @@ func (m Matcher) Match(received time.Time, raw io.Reader) (Result, MatchStatus) 
 		return Result{}, MatchRecipientMismatch
 	}
 	keyword := strings.ToLower(m.Keyword)
-	matches := headerContains(msg.Header, keyword, "From", "Sender", "Subject")
-	var bodies []string
+	matches := keyword == "" || headerContains(msg.Header, keyword, "From", "Sender", "Subject")
+	var bodies, plainBodies, htmlBodies []string
 	for {
 		part, _ := msg.NextPart()
 		if part == nil {
@@ -71,18 +74,34 @@ func (m Matcher) Match(received time.Time, raw io.Reader) (Result, MatchStatus) 
 			continue
 		}
 		matches = matches || strings.Contains(strings.ToLower(body), keyword)
-		bodies = append(bodies, body)
+		if !m.Origin {
+			bodies = append(bodies, body)
+		} else if strings.TrimSpace(body) != "" {
+			switch mediaType {
+			case "text/plain":
+				plainBodies = append(plainBodies, body)
+			case "text/html":
+				htmlBodies = append(htmlBodies, strings.TrimSpace(body))
+			}
+		}
 	}
 	if !matches {
 		return Result{}, MatchKeywordMismatch
 	}
-	code, status := findCode(bodies, m.Digits)
-	if status != MatchFound {
-		return Result{}, status
-	}
 	sent, _ := msg.Header.Date()
 	if sent.IsZero() {
 		sent = received
+	}
+	if m.Origin {
+		subject, _ := msg.Header.Subject()
+		if len(plainBodies) == 0 {
+			plainBodies = htmlBodies
+		}
+		return Result{SentAt: sent, Subject: subject, Body: strings.Join(plainBodies, "\n\n")}, MatchFound
+	}
+	code, status := findCode(bodies, m.Digits)
+	if status != MatchFound {
+		return Result{}, status
 	}
 	return Result{SentAt: sent, Code: code}, MatchFound
 }

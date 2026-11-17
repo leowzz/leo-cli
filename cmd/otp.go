@@ -13,7 +13,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/leo/leo-cli/internal/otp"
 	"github.com/spf13/cobra"
 )
@@ -26,25 +28,44 @@ func newOTPCommand() *cobra.Command {
 	var provider, mailbox, recipient, codeFormat string
 	var minutes int
 	var wait time.Duration
-	var verbose bool
+	var verbose, origin, watch bool
 	cmd := &cobra.Command{
-		Use:   "otp KEYWORD",
+		Use:   "otp [KEYWORD]",
 		Short: "Find recent email verification codes",
 		Long: "Find verification codes in recent inbox mail. Match KEYWORD in the sender, subject or body.\n" +
-			"Print the local send time and code, one line per matching email.\n" +
-			"Configure Gmail mailboxes under otp.accounts.gmail in ~/.config/leo-cli/config.yaml.",
-		Example: "  leo otp example -a gmail --mailbox work -u testuser --wait 30s\n  leo otp '登录验证码' -u testuser -m 5 -c 4d",
-		Args:    cobra.ExactArgs(1),
+			"Print the local send time, minutes ago (e.g. -5m), and code, one line per matching email.\n" +
+			"Use -O/--origin to print the send time, subject and decoded body of matching emails.\n" +
+			"Omit KEYWORD to list recent emails without a keyword filter. Email listing defaults to the last five minutes.\n" +
+			"Use --watch to keep listening for new mail until Ctrl+C. --wait queries once, then pauses two seconds between queries.\n" +
+			"\nGmail setup:\n" +
+			"1. Enable 2-Step Verification. App password instructions: https://support.google.com/accounts/answer/185833?hl=zh-Hans\n" +
+			"2. Create an app password for the Gmail account you want to query: https://myaccount.google.com/apppasswords\n" +
+			"3. Set email and app_password for that mailbox under otp.accounts.gmail.mailboxes in ~/.config/leo-cli/config.yaml.",
+		Example: "  leo otp example -a gmail --mailbox work -u testuser --watch\n  leo otp example -a gmail -u testuser -O\n  leo otp -a gmail -u testuser -m 30",
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			keyword := strings.TrimSpace(args[0])
-			if keyword == "" {
-				return fmt.Errorf("keyword must not be empty")
+			var keyword string
+			if len(args) > 0 {
+				keyword = strings.TrimSpace(args[0])
+				if keyword == "" {
+					return fmt.Errorf("keyword must not be empty")
+				}
 			}
-			digits, err := otpDigitCount(codeFormat)
-			if err != nil {
-				return err
+			showMail := origin || keyword == ""
+			digits := 0
+			lookbackMinutes := minutes
+			if showMail {
+				if !cmd.Flags().Changed("minutes") {
+					lookbackMinutes = 5
+				}
+			} else {
+				var err error
+				digits, err = otpDigitCount(codeFormat)
+				if err != nil {
+					return err
+				}
 			}
-			if minutes <= 0 || uint64(minutes) > uint64((1<<63-1)/time.Minute) {
+			if lookbackMinutes <= 0 || uint64(lookbackMinutes) > uint64((1<<63-1)/time.Minute) {
 				return fmt.Errorf("--minutes must be a positive number of minutes")
 			}
 			watching := cmd.Flags().Changed("wait")
@@ -61,8 +82,9 @@ func newOTPCommand() *cobra.Command {
 				debug = log.New(cmd.ErrOrStderr(), "otp: ", log.Ltime).Printf
 			}
 			name := strings.ToLower(strings.TrimSpace(provider))
-			matcher := otp.Matcher{Keyword: keyword, Recipient: strings.TrimSpace(recipient), Digits: digits}
-			debug.Printf("provider=%q lookback=%dm digits=%d recipient_filter=%t wait=%s", name, minutes, digits, matcher.Recipient != "", wait)
+			matcher := otp.Matcher{Keyword: keyword, Recipient: strings.TrimSpace(recipient), Digits: digits, Origin: showMail}
+			debug.Printf("provider=%q lookback=%dm digits=%d recipient_filter=%t wait=%s origin=%t keyword_filter=%t watch=%t",
+				name, lookbackMinutes, digits, matcher.Recipient != "", wait, showMail, keyword != "", watch)
 			debug.Printf("loading config.yaml")
 			cfg, err := loadConfig()
 			if err != nil {
@@ -77,23 +99,32 @@ func newOTPCommand() *cobra.Command {
 
 			ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			timeout := 15 * time.Second
-			if watching {
-				timeout = wait
-			}
-			ctx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			inbox, err := otp.Open(ctx, name, account.Email, account.AppPassword, debug)
-			if errors.Is(err, otp.ErrMissingCredentials) {
-				return fmt.Errorf("configure %s.email and %s.app_password in config.yaml", accountPath, accountPath)
+			var inbox otp.Inbox
+			var next func() error
+			if watch {
+				watcher := otp.NewWatcher(ctx, name, account.Email, account.AppPassword, debug, func(delay time.Duration) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "邮箱连接中断，%s 后重连。\n", delay)
+				})
+				inbox, next = watcher, watcher.Wait
+			} else {
+				timeout := 15 * time.Second
+				if watching {
+					timeout = wait
+				}
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, timeout)
+				defer cancel()
+				inbox, err = otp.Open(ctx, name, account.Email, account.AppPassword, debug)
+				if watching {
+					next = func() error { return waitOTPPoll(ctx, 2*time.Second) }
+				}
 			}
 			if err == nil {
 				defer inbox.Close()
-				var interval time.Duration
-				if watching {
-					interval = 2 * time.Second
-				}
-				err = runOTP(ctx, inbox, matcher, time.Duration(minutes)*time.Minute, interval, cmd.OutOrStdout(), debug)
+				err = runOTP(ctx, inbox, matcher, time.Duration(lookbackMinutes)*time.Minute, next, cmd.OutOrStdout(), debug)
+			}
+			if errors.Is(err, otp.ErrMissingCredentials) {
+				return fmt.Errorf("configure %s.email and %s.app_password in config.yaml", accountPath, accountPath)
 			}
 			if errors.Is(ctx.Err(), context.Canceled) {
 				debug.Printf("query canceled")
@@ -112,8 +143,11 @@ func newOTPCommand() *cobra.Command {
 	cmd.Flags().StringVar(&mailbox, "mailbox", "", "Select a mailbox by its name in config.yaml")
 	cmd.Flags().StringVarP(&recipient, "user", "u", "", "Match this text in the recipient")
 	cmd.Flags().StringVarP(&codeFormat, "code", "c", "6d", "Code format, for example 4d for four digits")
-	cmd.Flags().IntVarP(&minutes, "minutes", "m", 3, "Look back this many minutes")
+	cmd.Flags().IntVarP(&minutes, "minutes", "m", 3, "Look back this many minutes (5 when listing emails)")
+	cmd.Flags().BoolVarP(&origin, "origin", "O", false, "Print matching emails with send time, subject and decoded body")
 	cmd.Flags().DurationVar(&wait, "wait", 0, "Keep checking for new mail for this duration, for example 30s")
+	cmd.Flags().BoolVar(&watch, "watch", false, "Keep listening for new mail until Ctrl+C, reconnecting if needed")
+	cmd.MarkFlagsMutuallyExclusive("wait", "watch")
 	cmd.Flags().BoolVar(&verbose, "debug", false, "Show connection and filtering diagnostics on stderr")
 	return cmd
 }
@@ -127,9 +161,18 @@ func otpDigitCount(format string) (int, error) {
 	return digits, nil
 }
 
-// An interval of zero performs one query. Otherwise append new results until ctx ends.
-func runOTP(ctx context.Context, inbox otp.Inbox, matcher otp.Matcher, lookback, interval time.Duration, stdout io.Writer, debug otp.DebugLog) error {
+// With no next function, perform one query. Otherwise wait between queries.
+func runOTP(ctx context.Context, inbox otp.Inbox, matcher otp.Matcher, lookback time.Duration, next func() error, stdout io.Writer, debug otp.DebugLog) error {
 	completed := false
+	var messageNumber int
+	renderer := lipgloss.NewRenderer(stdout)
+	timeStyle := renderer.NewStyle().Foreground(lipgloss.Color("3"))
+	codeStyle := renderer.NewStyle().Foreground(lipgloss.Color("2"))
+	var mailHeader, mailSubject lipgloss.Style
+	if matcher.Origin {
+		mailHeader = renderer.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
+		mailSubject = renderer.NewStyle().Bold(true)
+	}
 	for poll := 1; ; poll++ {
 		var results []otp.Result
 		var counts [otp.MatchAmbiguousCode + 1]int
@@ -153,27 +196,74 @@ func runOTP(ctx context.Context, inbox otp.Inbox, matcher otp.Matcher, lookback,
 		sort.SliceStable(results, func(i, j int) bool {
 			return results[i].SentAt.Before(results[j].SentAt)
 		})
+		now := time.Now()
 		for _, result := range results {
-			if _, err := fmt.Fprintf(stdout, "%s\t%s\n", result.SentAt.Local().Format(time.DateTime), result.Code); err != nil {
+			sent := timeStyle.Render(result.SentAt.Local().Format(time.DateTime))
+			var err error
+			if matcher.Origin {
+				messageNumber++
+				header := mailHeader.Render(fmt.Sprintf("── 邮件 %02d ────────────────────", messageNumber))
+				err = printOriginMail(stdout, result, header, sent, mailSubject)
+			} else {
+				minutesAgo := max(0, now.Sub(result.SentAt)/time.Minute)
+				_, err = fmt.Fprintf(stdout, "%s\t-%dm\t%s\n", sent, minutesAgo, codeStyle.Render(result.Code))
+			}
+			if err != nil {
 				return err
 			}
 		}
-		if interval > 0 && completed && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if next != nil && completed && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil
 		}
-		if err != nil || interval == 0 {
+		if next == nil || (err != nil && !errors.Is(err, otp.ErrWatchInterrupted)) {
 			return err
 		}
 		completed = true
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-			if ctx.Err() != nil {
+		if err := next(); err != nil {
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return nil
 			}
+			return err
 		}
 	}
+}
+
+func waitOTPPoll(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return ctx.Err()
+}
+
+func printOriginMail(out io.Writer, result otp.Result, header, sent string, subjectStyle lipgloss.Style) error {
+	subject := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, result.Subject))
+	if subject == "" {
+		subject = "（无标题）"
+	}
+	body := strings.ReplaceAll(result.Body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", "\n")
+	body = strings.Map(func(r rune) rune {
+		// Keep line breaks and tabs, while preventing mail from controlling the terminal.
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, body)
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	_, err := fmt.Fprintf(out, "%s\n%s\n时间：%s\n\n%s\n",
+		header, subjectStyle.Render("标题："+subject), sent, body)
+	return err
 }

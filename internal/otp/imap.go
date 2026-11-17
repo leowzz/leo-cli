@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -29,10 +30,22 @@ func (log DebugLog) Printf(format string, args ...any) {
 	}
 }
 
-var ErrMissingCredentials = errors.New("mailbox email and application password are required")
+var (
+	ErrMissingCredentials  = errors.New("mailbox email and application password are required")
+	errMailLogin           = errors.New("mail login failed; check the account email and application password")
+	errUnsupportedProvider = errors.New("unsupported mail provider")
+)
 
 // Open connects a configured provider for the lifetime of ctx.
 func Open(ctx context.Context, provider, email, appPassword string, debug DebugLog) (Inbox, error) {
+	in, err := openProvider(ctx, provider, email, appPassword, debug)
+	if err != nil {
+		return nil, err
+	}
+	return in, nil
+}
+
+func openProvider(ctx context.Context, provider, email, appPassword string, debug DebugLog) (*imapInbox, error) {
 	switch provider {
 	case "gmail":
 		email = strings.TrimSpace(email)
@@ -42,15 +55,17 @@ func Open(ctx context.Context, provider, email, appPassword string, debug DebugL
 		}
 		return openIMAP(ctx, "imap.gmail.com:993", email, appPassword, debug)
 	default:
-		return nil, fmt.Errorf("unsupported mail provider %q (available: gmail)", provider)
+		return nil, fmt.Errorf("%w %q (available: gmail)", errUnsupportedProvider, provider)
 	}
 }
 
 type imapInbox struct {
-	client *client.Client
-	close  func()
-	seen   map[uint32]struct{}
-	debug  DebugLog
+	client   *client.Client
+	conn     net.Conn
+	close    func()
+	seen     map[uint32]struct{}
+	validity uint32
+	debug    DebugLog
 }
 
 type imapReadConn struct{ net.Conn }
@@ -59,15 +74,20 @@ func (c imapReadConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	// The IMAP reader treats EOF as a normal exit. Closing the socket
 	// locally to end or cancel the query can instead interrupt Read.
-	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return n, io.EOF
 	}
 	return n, err
 }
 
+const imapTimeout = 15 * time.Second
+
 func openIMAP(ctx context.Context, address, email, password string, debug DebugLog) (*imapInbox, error) {
 	debug.Printf("connecting to %s over TLS", address)
-	dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12}}
+	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: imapTimeout},
+		Config:    &tls.Config{MinVersion: tls.VersionTLS12},
+	}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("connect to mail server: %w", err)
@@ -77,28 +97,41 @@ func openIMAP(ctx context.Context, address, email, password string, debug DebugL
 
 func startIMAP(ctx context.Context, conn net.Conn, email, password string, debug DebugLog) (*imapInbox, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	greetingTimeout := time.AfterFunc(imapTimeout, func() { _ = conn.Close() })
 	closeConn := func() {
 		stop()
 		_ = conn.Close()
 	}
 	debug.Printf("connected; starting IMAP session")
 	c, err := client.New(imapReadConn{conn})
+	greetingTimeout.Stop()
 	if err != nil {
 		closeConn()
 		return nil, fmt.Errorf("start IMAP session: %w", err)
 	}
+	c.Timeout = imapTimeout
 	debug.Printf("authenticating with application password")
 	if err := c.Login(email, password); err != nil {
-		closeConn()
-		return nil, fmt.Errorf("mail login failed; check the account email and application password")
+		defer closeConn()
+		select {
+		case <-c.LoggedOut():
+			return nil, fmt.Errorf("mail connection closed during login")
+		default:
+			var netErr net.Error
+			if errors.As(err, &netErr) || errors.Is(err, net.ErrClosed) {
+				return nil, fmt.Errorf("mail connection failed during login")
+			}
+			return nil, errMailLogin
+		}
 	}
 	debug.Printf("authenticated; opening INBOX read-only")
-	if _, err := c.Select("INBOX", true); err != nil {
+	mailbox, err := c.Select("INBOX", true)
+	if err != nil {
 		closeConn()
 		return nil, fmt.Errorf("open inbox: %w", err)
 	}
 	debug.Printf("inbox ready")
-	return &imapInbox{client: c, close: closeConn, seen: make(map[uint32]struct{}), debug: debug}, nil
+	return &imapInbox{client: c, conn: conn, close: closeConn, seen: make(map[uint32]struct{}), validity: mailbox.UidValidity, debug: debug}, nil
 }
 
 func (in *imapInbox) Close() { in.close() }
@@ -111,14 +144,17 @@ func (in *imapInbox) Recent(since time.Time, visit func(time.Time, io.Reader)) e
 		return fmt.Errorf("search inbox: %w", err)
 	}
 	var candidates imap.SeqSet
-	unseen := 0
+	// Drop UIDs that have left the search range, keeping memory bounded during watch.
+	seen := make(map[uint32]struct{}, len(in.seen))
 	for _, uid := range uids {
-		if _, done := in.seen[uid]; !done {
+		if _, done := in.seen[uid]; done {
+			seen[uid] = struct{}{}
+		} else {
 			candidates.AddNum(uid)
-			unseen++
 		}
 	}
-	in.debug.Printf("IMAP search: candidates=%d already_checked=%d to_check=%d", len(uids), len(uids)-unseen, unseen)
+	in.seen = seen
+	in.debug.Printf("IMAP search: candidates=%d already_checked=%d to_check=%d", len(uids), len(seen), len(uids)-len(seen))
 	if candidates.Empty() {
 		return nil
 	}
@@ -128,8 +164,8 @@ func (in *imapInbox) Recent(since time.Time, visit func(time.Time, io.Reader)) e
 	dated, undated := 0, 0
 	var latest time.Time
 	if err := in.fetch(&candidates, []imap.FetchItem{imap.FetchUid, imap.FetchInternalDate}, func(msg *imap.Message) {
-		in.seen[msg.Uid] = struct{}{}
 		if msg.InternalDate.IsZero() {
+			in.seen[msg.Uid] = struct{}{}
 			undated++
 			return
 		}
@@ -140,6 +176,8 @@ func (in *imapInbox) Recent(since time.Time, visit func(time.Time, io.Reader)) e
 		if !msg.InternalDate.Before(since) {
 			recent.AddNum(msg.Uid)
 			received[msg.Uid] = msg.InternalDate
+		} else {
+			in.seen[msg.Uid] = struct{}{}
 		}
 	}); err != nil {
 		return fmt.Errorf("read message dates: %w", err)
@@ -159,6 +197,7 @@ func (in *imapInbox) Recent(since time.Time, visit func(time.Time, io.Reader)) e
 	section := &imap.BodySectionName{Peek: true}
 	if err := in.fetch(&recent, []imap.FetchItem{imap.FetchUid, section.FetchItem()}, func(msg *imap.Message) {
 		if body := msg.GetBody(section); body != nil {
+			in.seen[msg.Uid] = struct{}{}
 			visit(received[msg.Uid], body)
 		}
 	}); err != nil {

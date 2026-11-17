@@ -60,11 +60,17 @@ proj:
 
 ## `otp`
 
-Give each Gmail mailbox a name under `otp.accounts.gmail.mailboxes`, with its full `email` address and Google [app password](https://support.google.com/accounts/answer/185833) as `app_password`. App passwords require 2-Step Verification. Restrict access to the local configuration file because it stores the passwords.
+1. Enable 2-Step Verification for the Gmail account you want to query. See Google's [app password instructions](https://support.google.com/accounts/answer/185833?hl=zh-Hans).
+2. Sign in to that account and open [Create and manage app passwords](https://myaccount.google.com/apppasswords) to generate a password for `leo-cli`.
+3. Give the mailbox a name under `otp.accounts.gmail.mailboxes`. Set `email` to the full Gmail address and `app_password` to the generated password. Restrict access to the local configuration file because it stores the password.
 
 `leo otp example -a gmail --mailbox work -u testuser --wait 30s` checks the Gmail mailbox named `work`. Without `--mailbox`, the command uses `default_mailbox`, or the only configured mailbox. The original single-mailbox format with `email` and `app_password` directly under `otp.accounts.gmail` still works.
 
-The keyword can appear in the sender, subject, or body. `-u` filters recipients. By default the command checks messages received in the last three minutes and looks for six digits. Use `-m 5` for five minutes and `-c 4d` for four digits. Each matching message prints the local send time and code on one line. Waiting appends new matches without redrawing previous lines.
+The keyword can appear in the sender, subject, or body. `-u` filters recipients. By default the command checks messages received in the last three minutes and looks for six digits. Use `-m 5` for five minutes and `-c 4d` for four digits. Each line shows the local send time, minutes ago (such as `-5m`), and the code. Waiting appends new matches without redrawing previous lines.
+
+`leo otp example -a gmail -u testuser --watch` keeps listening until you press Ctrl+C. It checks once on startup, then on new-mail notifications, with a once-per-minute check as a fallback. It reconnects automatically after disconnects. For a short session, `--wait 30s` pauses two seconds after each query. The two flags cannot be combined.
+
+`leo otp example -a gmail -u testuser -O` shows each matching email's local send time, subject, and decoded body, even if it has no code. Omit the keyword to list emails without a keyword filter: `leo otp -a gmail -u testuser -m 30` lists emails to that recipient from the past 30 minutes. Omit `-u` to include all recipients. Email listing defaults to the last five minutes, supports `-m` and `--wait`, and prefers plain text over HTML.
 
 Use `--debug` to show connection progress and filtering counts on stderr. Diagnostics omit passwords, message bodies, and verification codes.
 
