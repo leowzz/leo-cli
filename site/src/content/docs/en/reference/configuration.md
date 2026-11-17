@@ -23,6 +23,17 @@ clipboard:
   base_url: https://clipboard.example.com
   token: replace-with-a-long-random-token
   search_interval: 100ms
+otp:
+  accounts:
+    gmail:
+      default_mailbox: personal
+      mailboxes:
+        personal:
+          email: you@gmail.com
+          app_password: "replace-with-personal-app-password"
+        work:
+          email: you.work@gmail.com
+          app_password: "replace-with-work-app-password"
 proj:
   mc:
     match: demo_01
@@ -46,6 +57,16 @@ proj:
 ## `clipboard`
 
 `clipboard.base_url` points to the Maccy server. `leo clip` requests its `/v1/entries` endpoint. `clipboard.token` is the matching bearer secret from the server's `auth` map. `clipboard.search_interval` controls the debounce delay after TUI input stops and defaults to `100ms`. Use a long random token and restrict the configuration file permissions.
+
+## `otp`
+
+Give each Gmail mailbox a name under `otp.accounts.gmail.mailboxes`, with its full `email` address and Google [app password](https://support.google.com/accounts/answer/185833) as `app_password`. App passwords require 2-Step Verification. Restrict access to the local configuration file because it stores the passwords.
+
+`leo otp example -a gmail --mailbox work -u testuser --wait 30s` checks the Gmail mailbox named `work`. Without `--mailbox`, the command uses `default_mailbox`, or the only configured mailbox. The original single-mailbox format with `email` and `app_password` directly under `otp.accounts.gmail` still works.
+
+The keyword can appear in the sender, subject, or body. `-u` filters recipients. By default the command checks messages received in the last three minutes and looks for six digits. Use `-m 5` for five minutes and `-c 4d` for four digits. Each matching message prints the local send time and code on one line. Waiting appends new matches without redrawing previous lines.
+
+Use `--debug` to show connection progress and filtering counts on stderr. Diagnostics omit passwords, message bodies, and verification codes.
 
 ## `proj`
 

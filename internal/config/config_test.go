@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,6 +129,51 @@ func TestLoadWithoutProjectsIsBackwardCompatible(t *testing.T) {
 	}
 	if cfg.Clipboard.SearchInterval != DefaultClipboardSearchInterval {
 		t.Fatalf("clipboard search interval = %s, want %s", cfg.Clipboard.SearchInterval, DefaultClipboardSearchInterval)
+	}
+}
+
+func TestResolveGmailMailbox(t *testing.T) {
+	const yamlHead = "otp:\n  accounts:\n    gmail:\n"
+	const work = "        work:\n          email: work@example.com\n          app_password: test-work-password\n"
+	const personal = "        personal:\n          email: personal@example.com\n          app_password: test-personal-password\n"
+	const mailboxes = "      mailboxes:\n" + work + personal
+	const prefix = "otp.accounts.gmail"
+	workAccount := OTPAccount{Email: "work@example.com", AppPassword: "test-work-password"}
+	personalAccount := OTPAccount{Email: "personal@example.com", AppPassword: "test-personal-password"}
+	tests := []struct {
+		name, settings, alias string
+		account               OTPAccount
+		path, wantErr         string
+	}{
+		{name: "legacy", settings: "      email: work@example.com\n      app_password: test-work-password\n", account: workAccount, path: prefix},
+		{name: "only named mailbox", settings: "      mailboxes:\n" + work, account: workAccount, path: prefix + ".mailboxes.work"},
+		{name: "configured default", settings: "      default_mailbox: personal\n" + mailboxes, account: personalAccount, path: prefix + ".mailboxes.personal"},
+		{name: "override default", settings: "      default_mailbox: personal\n" + mailboxes, alias: "work", account: workAccount, path: prefix + ".mailboxes.work"},
+		{name: "multiple with no default", settings: mailboxes, wantErr: "use --mailbox or set " + prefix + ".default_mailbox"},
+		{name: "unknown explicit name", settings: "      default_mailbox: personal\n" + mailboxes, alias: "typo", wantErr: `mailbox "typo" is not configured`},
+		{name: "unknown default", settings: "      default_mailbox: typo\n      mailboxes:\n" + work, wantErr: `mailbox "typo" is not configured`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(yamlHead+tt.settings), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			account, selectedPath, err := cfg.OTP.ResolveMailbox("gmail", tt.alias)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("ResolveMailbox() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || account != tt.account || selectedPath != tt.path {
+				t.Fatalf("ResolveMailbox() did not select the expected account at %q (selected path %q, error %v)", tt.path, selectedPath, err)
+			}
+		})
 	}
 }
 

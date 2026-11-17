@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ type Config struct {
 	Docker    DockerConfig             `yaml:"docker"`
 	Time      TimeConfig               `yaml:"time"`
 	Clipboard ClipboardConfig          `yaml:"clipboard"`
+	OTP       OTPConfig                `yaml:"otp"`
 	Projects  map[string]ProjectConfig `yaml:"proj"`
 }
 
@@ -37,6 +39,47 @@ type ClipboardConfig struct {
 	BaseURL        string        `yaml:"base_url"`
 	Token          string        `yaml:"token"`
 	SearchInterval time.Duration `yaml:"search_interval"`
+}
+
+type OTPConfig struct {
+	Accounts map[string]OTPProvider `yaml:"accounts"`
+}
+
+type OTPProvider struct {
+	OTPAccount     `yaml:",inline"`
+	DefaultMailbox string                `yaml:"default_mailbox"`
+	Mailboxes      map[string]OTPAccount `yaml:"mailboxes"`
+}
+
+type OTPAccount struct {
+	Email       string `yaml:"email"`
+	AppPassword string `yaml:"app_password"`
+}
+
+// ResolveMailbox returns the selected credentials and their YAML path.
+func (cfg OTPConfig) ResolveMailbox(provider, name string) (OTPAccount, string, error) {
+	entry := cfg.Accounts[provider]
+	path := "otp.accounts." + provider
+	if name == "" {
+		name = entry.DefaultMailbox
+	}
+	if name == "" {
+		switch len(entry.Mailboxes) {
+		case 0:
+			return entry.OTPAccount, path, nil
+		case 1:
+			for alias := range entry.Mailboxes {
+				name = alias
+			}
+		default:
+			return OTPAccount{}, "", fmt.Errorf("multiple mailboxes for %s; use --mailbox or set %s.default_mailbox", provider, path)
+		}
+	}
+	account, ok := entry.Mailboxes[name]
+	if !ok {
+		return OTPAccount{}, "", fmt.Errorf("mailbox %q is not configured under %s.mailboxes", name, path)
+	}
+	return account, path + ".mailboxes." + name, nil
 }
 
 type ProjectConfig struct {

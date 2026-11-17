@@ -30,6 +30,7 @@ leo [flags]
 * [leo json](../leo_json/)	 - Repair and format JSON, escaped JSON, or Python dicts
 * [leo log](../leo_log/)	 - Open a temporary browser workspace for project logs
 * [leo norm](../leo_norm/)	 - Normalize clipboard code punctuation
+* [leo otp](../leo_otp/)	 - Find recent email verification codes
 * [leo repo](../leo_repo/)	 - Browse indexed repositories
 * [leo shell](../leo_shell/)	 - Shell integration helpers
 * [leo time](../leo_time/)	 - Convert timestamps and common time strings

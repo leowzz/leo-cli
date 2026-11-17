@@ -12,6 +12,7 @@
 - 生成 shell 函数，让 `repo` 选择仓库后直接 `cd` 进去。
 - 转换 Unix 时间戳和常见日期时间字符串，并输出多时区结果。
 - 延时播放系统提示音，支持自定义消息（`leo bell -t 2m30s -m hello`）。
+- 查询 Gmail 邮件验证码（`leo otp example -u testuser --wait 30s`）。
 - 用 registry alias 简化 `skopeo copy` 的镜像搬运命令。
 - 在临时浏览器工作台中搜索和跟随项目日志。
 

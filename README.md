@@ -12,6 +12,7 @@
 - Generate a shell helper so `repo` can jump into the selected repository.
 - Convert Unix timestamps and common date-time strings across timezones.
 - Play a system alert sound after a delay, with a custom message (`leo bell -t 2m30s -m hello`).
+- Find verification codes in Gmail (`leo otp example -u testuser --wait 30s`).
 - Copy container images with registry aliases through `skopeo copy`.
 - Search and follow project logs in a temporary browser workspace.
 
