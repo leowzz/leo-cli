@@ -70,6 +70,8 @@ The keyword can appear in the sender, subject, or body. `-u` filters recipients.
 
 `leo otp example -a gmail -u testuser --watch` keeps listening until you press Ctrl+C. It checks once on startup, then on new-mail notifications, with a once-per-minute check as a fallback. It reconnects automatically after disconnects. For a short session, `--wait 30s` pauses two seconds after each query. The two flags cannot be combined.
 
+In an interactive terminal, `--watch` updates the minutes-ago column in place for code rows still on screen. Redirected and piped output keeps the age shown when each row was first printed.
+
 `leo otp example -a gmail -u testuser -O` shows each matching email's local send time, subject, and decoded body, even if it has no code. Omit the keyword to list emails without a keyword filter: `leo otp -a gmail -u testuser -m 30` lists emails to that recipient from the past 30 minutes. Omit `-u` to include all recipients. Email listing defaults to the last five minutes, supports `-m` and `--wait`, and prefers plain text over HTML.
 
 Use `--debug` to show connection progress and filtering counts on stderr. Diagnostics omit passwords, message bodies, and verification codes.

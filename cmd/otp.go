@@ -77,9 +77,17 @@ func newOTPCommand() *cobra.Command {
 				return fmt.Errorf("--mailbox must be a configured mailbox name")
 			}
 
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			if watch && !showMail {
+				if display := newOTPWatchDisplay(stdout); display != nil {
+					defer display.close()
+					stderr = display.diagnostics(stderr)
+					stdout = display
+				}
+			}
 			var debug otp.DebugLog
 			if verbose {
-				debug = log.New(cmd.ErrOrStderr(), "otp: ", log.Ltime).Printf
+				debug = log.New(stderr, "otp: ", log.Ltime).Printf
 			}
 			name := strings.ToLower(strings.TrimSpace(provider))
 			matcher := otp.Matcher{Keyword: keyword, Recipient: strings.TrimSpace(recipient), Digits: digits, Origin: showMail}
@@ -103,7 +111,7 @@ func newOTPCommand() *cobra.Command {
 			var next func() error
 			if watch {
 				watcher := otp.NewWatcher(ctx, name, account.Email, account.AppPassword, debug, func(delay time.Duration) {
-					fmt.Fprintf(cmd.ErrOrStderr(), "邮箱连接中断，%s 后重连。\n", delay)
+					fmt.Fprintf(stderr, "邮箱连接中断，%s 后重连。\n", delay)
 				})
 				inbox, next = watcher, watcher.Wait
 			} else {
@@ -121,7 +129,7 @@ func newOTPCommand() *cobra.Command {
 			}
 			if err == nil {
 				defer inbox.Close()
-				err = runOTP(ctx, inbox, matcher, time.Duration(lookbackMinutes)*time.Minute, next, cmd.OutOrStdout(), debug)
+				err = runOTP(ctx, inbox, matcher, time.Duration(lookbackMinutes)*time.Minute, next, stdout, debug)
 			}
 			if errors.Is(err, otp.ErrMissingCredentials) {
 				return fmt.Errorf("configure %s.email and %s.app_password in config.yaml", accountPath, accountPath)
@@ -166,6 +174,10 @@ func runOTP(ctx context.Context, inbox otp.Inbox, matcher otp.Matcher, lookback 
 	completed := false
 	var messageNumber int
 	renderer := lipgloss.NewRenderer(stdout)
+	live, _ := stdout.(*otpWatchDisplay)
+	if live != nil {
+		renderer = lipgloss.NewRenderer(live.out)
+	}
 	timeStyle := renderer.NewStyle().Foreground(lipgloss.Color("3"))
 	codeStyle := renderer.NewStyle().Foreground(lipgloss.Color("2"))
 	var mailHeader, mailSubject lipgloss.Style
@@ -204,9 +216,10 @@ func runOTP(ctx context.Context, inbox otp.Inbox, matcher otp.Matcher, lookback 
 				messageNumber++
 				header := mailHeader.Render(fmt.Sprintf("── 邮件 %02d ────────────────────", messageNumber))
 				err = printOriginMail(stdout, result, header, sent, mailSubject)
+			} else if live != nil {
+				err = live.printCode(now, result.SentAt, sent, codeStyle.Render(result.Code))
 			} else {
-				minutesAgo := max(0, now.Sub(result.SentAt)/time.Minute)
-				_, err = fmt.Fprintf(stdout, "%s\t-%dm\t%s\n", sent, minutesAgo, codeStyle.Render(result.Code))
+				_, err = fmt.Fprintf(stdout, "%s\t%s\t%s\n", sent, otpAge(now, result.SentAt), codeStyle.Render(result.Code))
 			}
 			if err != nil {
 				return err
